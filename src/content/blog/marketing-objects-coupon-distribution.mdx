@@ -1,0 +1,261 @@
+---
+title: "Distributing Unique Coupon Codes in MC Next with Marketing Objects and AMPscript"
+description: "Learn how to distribute unique coupon codes from a Marketing Object using AMPscript, reuse the same code across emails in one Flow interview, and assign a new code in the next interview."
+pubDate: 2026-11-30
+updatedDate: 2026-11-30
+author: "Dominik Modrzejewski"
+category: "Guides"
+featured: true
+featuredOrder: 1
+tags: ["Marketing Cloud Next", "Marketing Objects", "AMPscript", "Flow", "Personalization", "Coupons"]
+image: ../../assets/blog/marketing-objects-coupon-distribution/cover-marketing-objects-coupon-distribution.png
+imageAlt: "Glowing coupon inventory in Marketing Cloud Next, with a claim mechanism supplying coupon codes to multiple emails"
+---
+
+Distributing unique coupon codes sounds simple until you need to send the same code in multiple emails, prevent other recipients from claiming it, and issue a new coupon when a customer enters the journey again.
+
+Marketing Cloud Next (MC Next) provides **Marketing Objects** to store marketing data and make it available during message personalization, including through AMPscript. That gives us a practical way to maintain a coupon inventory and assign codes at send time, without preassigning every coupon in the audience data. The [Marketing Objects announcement](https://help.salesforce.com/s/articleView?id=release-notes.rn_mktg_data.htm&release=262&type=5) and [AMPscript function compatibility reference](https://developer.salesforce.com/docs/marketing/marketing-cloud-ampscript/references/mc-ampscript-data-extension) document the underlying capabilities.
+
+I wanted to test a specific scenario that isn't solved by simply putting a coupon code in a personalization field:
+
+**A customer enters a marketing Flow and receives two emails. Both emails must contain the same unique coupon. If the customer later enters the Flow again, they must receive a *new* coupon.**
+
+The solution turned out to be surprisingly compact: one Marketing Object, two content variables, and the same AMPscript in both emails. But the important part isn't the amount of code. It's choosing the right identifier for claiming a coupon.
+
+## The Requirement: One Coupon per Flow Interview, Not per Customer
+
+Consider a two-email marketing journey:
+
+1. A customer enters the Flow and receives an email containing a coupon.
+2. Later in **the same Flow interview**, a reminder email repeats **that same code**.
+3. The customer may qualify for the campaign again. A **new Flow interview** should claim **a different code**.
+4. Coupons must not be assigned to different interviews once claimed.
+
+```mermaid
+flowchart LR
+    A["Customer enters Flow"] --> B["Interview A"]
+    B --> C["Email 1: coupon X"]
+    C --> D["Email 2: coupon X"]
+    A --> E["Later: Interview B"]
+    E --> F["Email 1: coupon Y"]
+    F --> G["Email 2: coupon Y"]
+
+    classDef interview fill:#E8F2FF,stroke:#1679B9,color:#103D63
+    classDef email fill:#EDE9FF,stroke:#7953B8,color:#302156
+    class B,E interview
+    class C,D,F,G email
+```
+
+This distinction matters. If we use only a Contact ID or Unified Individual ID as the claimant, the coupon can stay associated with that customer *across* separate interviews. That's useful for some loyalty scenarios, but not for this one.
+
+Instead, **the Flow interview identifier is the claim key**. We store the customer identifier separately for traceability. This is the core design decision.
+
+## Step 1: Create the Coupon Marketing Object
+
+I used a Marketing Object named `CouponCodes__mo` with four fields. This is the schema from the working implementation, including its **Required** settings:
+
+| Field | API name | Type | Required | Role |
+| --- | --- | --- | --- | --- |
+| CouponCode | `CouponCode__c` | Text (255) | Yes | **Primary Key** |
+| ClaimedBy | `ClaimedBy__c` | Text (255) | No | Customer identity / audit |
+| FlowInterview | `FlowInterview__c` | Text (255) | No | **Coupon claimant key** |
+| IsClaimed | `IsClaimed__c` | Boolean | No | Claim status |
+
+There are two deliberate choices here:
+
+- **`CouponCode__c` is the primary key.** Each code exists only once in the inventory.
+- **`FlowInterview__c` is the key used by `ClaimRow()`.** `ClaimedBy__c` is useful metadata, but it does not determine coupon reuse in this implementation.
+
+### An important note about the Boolean field
+
+In the tested implementation, `IsClaimed__c` was configured as *not required*. However, the current [Salesforce `ClaimRow()` reference](https://developer.salesforce.com/docs/marketing/marketing-cloud-ampscript/references/mc-ampscript-data-extension/mc-ampscript-reference-data-extension-claim-row.html) specifies a **non-nullable Boolean claim field with a default of `False`**. Those are not identical configurations.
+
+This example reflects the **schema that worked in the tested environment**, even though it differs from the documented recommendation. For a new implementation, I'd configure the claim field according to Salesforce's documented requirements wherever the UI allows it, and verify that imported unclaimed rows are explicitly `false` before sending anything.
+
+### Populate the inventory
+
+You can create and populate a Marketing Object by importing a CSV through **Data Management → Marketing Data → Marketing Objects**. Salesforce also documents editing fields and adding individual records in Data Explorer. See [Manage Marketing Objects](https://help.salesforce.com/s/articleView?id=mktg.mktg_data_objects_manage.htm&type=5).
+
+A minimal starting file can contain coupon codes and an explicit unclaimed flag:
+
+```csv
+CouponCode__c,IsClaimed__c
+DEMO-CODE-0001,false
+DEMO-CODE-0002,false
+DEMO-CODE-0003,false
+DEMO-CODE-0004,false
+```
+
+The precise CSV headers and object-creation flow depend on whether you're creating the object from a file or loading records into an existing schema. **Validate the imported fields and values in Data Explorer**; don't assume that a missing Boolean value was automatically converted to `false`.
+
+Before the first send, the inventory conceptually looks like this:
+
+| CouponCode | ClaimedBy | FlowInterview | IsClaimed |
+| --- | --- | --- | --- |
+| DEMO-CODE-0001 | — | — | `false` |
+| DEMO-CODE-0002 | — | — | `false` |
+| DEMO-CODE-0003 | — | — | `false` |
+| DEMO-CODE-0004 | — | — | `false` |
+
+The coupon values above are illustrative, not a copy of the active codes in my test environment.
+
+## Step 2: Create Two Content Variables in the Email
+
+The AMPscript needs two values from the current Flow context:
+
+| Content variable | Value mapped from Flow | Purpose |
+| --- | --- | --- |
+| `FlowInterview` | **Running Flow Interview → InterviewGuid** | Identifies this specific Flow execution |
+| `IndividualId` | Recipient identifier from the Flow context | Records who claimed the code |
+
+To make these available in the email, add **two content variables** to the email's data source with those exact names. Then, on the **Send Email Message** element in Flow Builder, use **Personalize Message** to map each variable to the right Flow resource.
+
+For this setup, map `FlowInterview` to **Running Flow Interview → InterviewGuid**. The `IndividualId` variable should map to the recipient identifier available in your Flow; for example, an Actionable List-based Flow can use the **Actionable List Member → Contact** resource.
+
+The key detail is that **`IndividualId` is the name of the content variable, not a guarantee of the identifier's object type**. Depending on the Flow entry source, this value may be a Data 360 Unified Individual ID or a Salesforce Contact ID. Check the actual resource type rather than assuming every send carries the same kind of ID.
+
+For example, the actual test data included values shaped like:
+
+| Value example | What it represents |
+| --- | --- |
+| `de939c17…3f91be8` | Data 360 Unified Individual ID |
+| `003Ve…PonyIAC` | Salesforce Contact ID |
+
+The displayed identifiers are shortened for publication. Both kinds worked as values for `ClaimedBy__c`, because the column stores text; the **interview ID**, not either customer ID, controls how a code is claimed.
+
+Salesforce describes this mapping pattern in [Send Personalized Marketing Emails from a Flow](https://help.salesforce.com/s/articleView?id=platform.automate_flow_build_personalize_marketing_emails_flow_resources.htm&type=5): define content variables in the email, then map them in the Send Email Message element. **Do this for both email sends.** Each email must receive the current interview's same GUID.
+
+## Step 3: Add the Same AMPscript to Both Emails
+
+Here is the actual AMPscript used successfully in **both emails**. I've only reformatted the whitespace for readability:
+
+```ampscript
+%%[
+  VAR @interviewGuid, @individualId, @couponCodeRow, @couponCode
+
+  SET @interviewGuid = $content.FlowInterview
+  SET @individualId = $content.IndividualId
+
+  IF NOT Empty(@interviewGuid) AND NOT Empty(@individualId) THEN
+    SET @couponCodeRow = ClaimRow(
+      "CouponCodes__mo",
+      "IsClaimed__c",
+      "FlowInterview__c",
+      @interviewGuid,
+      "ClaimedBy__c",
+      @individualId
+    )
+
+    SET @couponCode = Field(@couponCodeRow, "CouponCode__c")
+  ENDIF
+]%%
+```
+
+To display the claimed value in the email content, add the following where the coupon should appear:
+
+```html
+<p>Your coupon code: <strong>%%=v(@couponCode)=%%</strong></p>
+```
+
+**The code is intentionally identical for Email 1 and Email 2.** There is no separate Get Records step in the Flow and no need to pass the coupon code as another content variable. Both emails resolve it through the same Marketing Object at personalization time.
+
+### How the `ClaimRow()` parameters work
+
+| Argument | Value used | Meaning |
+| --- | --- | --- |
+| Marketing Object | `"CouponCodes__mo"` | Coupon inventory |
+| Claim flag | `"IsClaimed__c"` | Row availability |
+| Claimant column | `"FlowInterview__c"` | **Key for finding/reusing a claim** |
+| Claimant value | `@interviewGuid` | Current Flow interview GUID |
+| Additional column | `"ClaimedBy__c"` | Customer identifier to write |
+| Additional value | `@individualId` | Contact ID or Unified Individual ID |
+
+The function returns a row, and `Field(@couponCodeRow, "CouponCode__c")` extracts the coupon code from it.
+
+Salesforce officially documents `ClaimRow()` as supported in MC Next and describes how it marks an unclaimed row as claimed and writes one or more supplied values into it. The [AMPscript reference](https://developer.salesforce.com/docs/marketing/marketing-cloud-ampscript/references/mc-ampscript-data-extension/mc-ampscript-reference-data-extension-claim-row.html) also warns that an exhausted inventory can generate an exception.
+
+## Step 4: Understand Why the Interview ID Solves Reuse
+
+The behavior we observed in this implementation was that a second email using **the same `FlowInterview__c` claimant value** retrieved the already assigned coupon instead of claiming another code. A new interview had a different identifier and therefore claimed a new row.
+
+This claimant-based reuse pattern is also discussed in the wider Marketing Cloud community, including this [Salesforce Stack Exchange explanation](https://salesforce.stackexchange.com/questions/361500/how-to-assign-multiple-unique-coupons-to-the-same-email-using-claimrow). The official API documentation focuses on claiming an unclaimed row and doesn't spell out every repeated-claim scenario, so I would **validate idempotency in your MC Next runtime**, especially after significant releases.
+
+Here's an anonymized representation of the kind of data captured in Data Explorer after the campaign ran:
+
+| CouponCode | ClaimedBy | FlowInterview | IsClaimed |
+| --- | --- | --- | --- |
+| `DEMO-CODE-0001` | `de939c17…3f91be8` | `10pVe…FL353IAB_0_0` | `true` |
+| `DEMO-CODE-0002` | `de939c17…3f91be8` | `10pVe…FL3RdIAJ_0_0` | `true` |
+| `DEMO-CODE-0003` | `003Ve…PonyIAC` | `10pVe…FpdWXIAZ_0_7` | `true` |
+| `DEMO-CODE-0004` | `003Ve…PonyIAC` | `10pVe…FpiZRIAZ_0_0` | `true` |
+| `DEMO-CODE-0005` | — | — | `false` |
+
+This table is reconstructed from the observed pattern with shortened IDs and invented coupon values; it is **not a literal copy of the original coupon inventory**.
+
+Notice something important: **the same `ClaimedBy` can appear on multiple claimed rows**. That's expected. A customer can enter the journey multiple times; the relationship we want is *one coupon per interview*, not *one coupon per customer for life*.
+
+The two sends *within a single interview* still share just one claimed row. Email 2 does not create another line in this table when it reuses the same claimant key.
+
+```mermaid
+flowchart TD
+    A["Send Email Message"] --> B["Read FlowInterview and IndividualId content variables"]
+    B --> C{"Has this FlowInterview already claimed a coupon?"}
+    C -->|"Yes: observed repeat-claim behavior"| D["Return existing claimed row"]
+    C -->|"No"| E["Claim an available coupon row"]
+    E --> F["Set IsClaimed = true<br/>Store FlowInterview and ClaimedBy"]
+    D --> G["Render CouponCode in email"]
+    F --> G
+
+    classDef key fill:#E5F4FF,stroke:#1976BA,color:#0B4269
+    classDef claim fill:#EEE9FE,stroke:#8860C2,color:#3B2267
+    class B,C key
+    class D,E,F claim
+```
+
+This is the fundamental difference between the two identifiers:
+
+- **`FlowInterview` determines uniqueness per journey execution.** Reuse the same value inside the interview; use the next interview's value on a later entry.
+- **`ClaimedBy` records attribution.** It can identify a Contact or Unified Individual, but it should not be the only claim key if the customer must receive new coupons in future interviews.
+
+If your business requirement is *one permanent coupon per customer*, you would choose a different claim key. If the requirement is *one coupon per campaign, customer, and occurrence*, you might need a composite claim identity. These are architectural choices, not cosmetic AMPscript changes.
+
+## Step 5: Validate the Full Journey, Not Only One Email
+
+I'd test the implementation with the following scenarios before sending to a real audience:
+
+| Test | Expected behavior |
+| --- | --- |
+| First email, first interview | Claims one unclaimed row and stores interview and recipient |
+| Second email, **same** interview | Reuses the same coupon; no extra claimed row |
+| Customer re-enters in **new** interview | Claims a different coupon |
+| Two distinct customers or interviews | Do not receive the same code |
+| Unified Individual as claimant metadata | Text value stored in `ClaimedBy__c` |
+| Contact ID as claimant metadata | Text value stored in `ClaimedBy__c` |
+| Missing content variable | Script does not call `ClaimRow()`; avoid silently sending blank coupon content |
+| Inventory exhausted | Handle according to the observed runtime behavior and your campaign's error policy |
+
+**Test the actual sending behavior, not just the email editor's preview.** Coupon claiming is a data-changing operation during personalization. I'd keep a separate test inventory, verify its rows in Data Explorer before and after each run, and make sure test and preview processes cannot unexpectedly consume production coupon inventory.
+
+### Operational considerations before going live
+
+**Inventory management.** You need enough codes for the number of *new interviews expected to claim one*, plus a buffer for retries, resends, and unexpected campaign behavior. Inventory monitoring should watch available (`false`) rows, not just the total number of rows.
+
+**Exhaustion and missing variables.** The exact script above deliberately preserves the working implementation, but it doesn't provide a customer-friendly fallback if no coupon is available or either variable is missing. Salesforce documents exceptions when no unclaimed row remains. Build a controlled operational response rather than quietly displaying an empty coupon or substituting a generic code that could be reused by everyone.
+
+**Avoid full-refreshing a live inventory.** Salesforce documents that a Marketing Object full refresh **replaces** its data. Reimporting the original unclaimed CSV could destroy claim history and make old codes available again. Treat refill and reset procedures as carefully as you would a financial or entitlement ledger. See [Manage Marketing Objects](https://help.salesforce.com/s/articleView?id=mktg.mktg_data_objects_manage.htm&type=5).
+
+**Customer identity isn't always one ID type.** In this test, `ClaimedBy__c` contained both Data 360 Unified Individual IDs and Salesforce Contact IDs, depending on the Flow. That is fine for a diagnostic text field, but don't later assume every stored value is a CRM Contact ID. If this becomes a source for reporting or redemption, add an explicit identifier type or normalize it upstream.
+
+**Deployment and ownership.** Keep Marketing Object configuration, test data, content variables, AMPscript, and Flow mapping aligned across environments. A perfectly deployed Flow with a missing Marketing Object inventory will not distribute coupons successfully.
+
+**Consent and redemption are separate concerns.** `ClaimRow()` reserves a code in the marketing inventory; it does not validate customer communication consent or redeem the coupon in a commerce system. Design those workflows separately.
+
+## Architect's Takeaway
+
+**The hardest part of distributing unique coupons wasn't writing AMPscript. It was deciding what made a coupon assignment unique.**
+
+If the identifier is a Contact or Unified Individual, the same person can keep getting the same coupon across multiple journeys. If it is the **Flow interview GUID**, the assignment follows the lifecycle of that specific campaign execution: one code reused across its emails, another code on the next entry.
+
+That small design decision is what turns a simple `ClaimRow()` call into the behavior the business actually asked for.
+
+Marketing Objects make this possible directly inside Marketing Cloud Next, with surprisingly little implementation overhead. Just remember that coupon claiming is still stateful, operationally sensitive, and worth testing with the same care as any other part of a customer-facing marketing architecture.
