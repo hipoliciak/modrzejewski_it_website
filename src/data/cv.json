@@ -1,12 +1,12 @@
 {
   "name": "Dominik Modrzejewski",
-  "title": "Salesforce B2C Solution Architect",
+  "title": "Salesforce Architect",
   "email": "dominik@modrzejewski.it",
   "linkedin": "https://www.linkedin.com/in/dominikmodrzejewski/",
   "trailhead": "https://www.salesforce.com/trailblazer/dominikmodrzejewski",
   "github": "https://github.com/hipoliciak/",
   "location": "Warsaw, Poland",
-  "summary": "Salesforce-certified B2C Solution Architect with 15+ years of experience driving MarTech and digital transformation across fintech, gaming, and e-commerce. Delivers scalable customer data and activation architectures across Salesforce Data 360, Marketing Cloud, and core Salesforce platform, with deep expertise in enterprise integrations and governed data layers.",
+  "summary": "Salesforce Architect with 15+ years of experience driving MarTech and digital transformation across fintech, gaming, and e-commerce. Delivers scalable customer data and activation architectures across Salesforce Data 360, Marketing Cloud, and core Salesforce platform, with deep expertise in enterprise integrations and governed data layers.",
   "experience": [
     {
       "title": "Salesforce Data 360 Architect",
@@ -73,8 +73,9 @@
   "skills": {
     "salesforce": [
       "Salesforce Data 360",
-      "Salesforce B2C Solution Architecture",
+      "Salesforce Solution Architecture",
       "Service Cloud",
+      "Marketing Cloud Next",
       "Marketing Cloud Engagement",
       "Marketing Cloud Personalization",
       "Loyalty Cloud",
@@ -127,7 +128,31 @@
   ],
   "certifications": [
     {
+      "name": "Claude Architect - Professional",
+      "year": ""
+    },
+    {
+      "name": "Claude Architect - Foundations",
+      "year": ""
+    },
+    {
+      "name": "Salesforce System Architect",
+      "year": ""
+    },
+    {
+      "name": "Salesforce Application Architect",
+      "year": ""
+    },
+    {
       "name": "Salesforce B2C Solution Architect",
+      "year": ""
+    },
+    {
+      "name": "Salesforce Platform Identity and Access Management Architect",
+      "year": ""
+    },
+    {
+      "name": "Salesforce Platform Development Lifecycle and Deployment Architect",
       "year": ""
     },
     {
@@ -151,6 +176,10 @@
       "year": ""
     },
     {
+      "name": "Salesforce Platform Developer I",
+      "year": ""
+    },
+    {
       "name": "Salesforce Platform App Builder",
       "year": ""
     },
@@ -163,7 +192,11 @@
       "year": ""
     },
     {
-      "name": "Marketing Cloud Consultant",
+      "name": "Marketing Cloud Next Consultant",
+      "year": ""
+    },
+    {
+      "name": "Marketing Cloud Engagement Consultant",
       "year": ""
     },
     {
